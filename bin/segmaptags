@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+
+"""
+maptags
+
+Map tags from one image stack to another, arbitrarily resampled, image stack.
+"""
+
+import os
+import sys
+import argparse
+import numpy as np
+from segtools import image
+from segtools.exten.remap import remap
+
+parser = argparse.ArgumentParser()
+parser.add_argument('source',
+                    help='Image to get tags from')
+parser.add_argument('target',
+                    help='Image to map tags to')
+parser.add_argument('output',
+                    help='Filename to write result to')
+parser.add_argument('-t', '--tissue-tags',
+                    type=int, nargs='+', default=[],
+                    help='Integer tags to regard as tissue in the source')
+parser.add_argument('-r', '--resolution',
+                    type=float, nargs=3,
+                    help='Specify target image resolution')
+args = parser.parse_args()
+
+
+# Load input data
+tagsource = image.read(args.source,  dtype='unsigned char')
+destimage = image.read(args.target)
+
+npsource = image.vtkimage_to_numpy(tagsource)
+nptarget = image.vtkimage_to_numpy(destimage)
+
+dest_res = destimage.GetSpacing()
+if args.resolution is not None:
+    dest_res = tuple(args.resolution)
+
+remap(npsource, nptarget, args.tissue_tags,
+      src_res     = tuple(tagsource.GetSpacing()),
+      dest_res    = tuple(dest_res),
+      src_origin  = tuple(tagsource.GetOrigin()),
+      dest_origin = tuple(destimage.GetOrigin()),
+      verbose     = True)
+
+# Write out remapped
+image.write(destimage, args.output)

@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""
+Reassign tag labels in the segmentation.
+"""
+
+import argparse
+import SimpleITK as sitk
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='Image stack to apply thresholding on.')
+parser.add_argument('output',
+                    help='Storage name of processed image stack')
+parser.add_argument('threshold', type=float,
+                    help='Processed image stack will only contain '
+                         'voxels with a value greater than the threshold!')
+parser.add_argument('--tag', type=int, default=100,
+                    help='New ID for thresholded pixels')
+args = parser.parse_args()
+
+img = sitk.ReadImage(args.input)
+
+
+# new tag values should stay below 255
+# some viewer may not be able to read the image stack in anymore
+#if args.to > 255:
+#    img = sitk.Cast(img, sitk.sitkUInt16)
+
+
+n_img = sitk.Greater(img, args.threshold, int(0), int(args.tag))
+
+# Write out new image
+sitk.WriteImage(n_img, args.output)
+
+print('Done.')

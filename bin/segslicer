@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""
+Extract a number of slices from a given image stack.
+"""
+
+import argparse
+import SimpleITK as sitk
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='input image')
+parser.add_argument('output',
+                    help='output image')
+parser.add_argument('slcrange',
+                    type=int,
+                    nargs=2,
+                    help='start and stop z-slice to be stored separately')
+parser.add_argument('--debug', '-d',
+                    action='store_true',
+                    help='Output additional debug information.')
+args = parser.parse_args()
+
+
+# load image
+print('Loading {}'.format(args.input))
+img    = sitk.ReadImage(args.input)
+
+
+# providing statistical information
+tpl = "  {0}: [{1[0]}, {1[1]}, {1[2]}]"
+print(tpl.format('Size',       tuple(img.GetSize())))
+print(tpl.format('Origin',     tuple(img.GetOrigin())))
+print(tpl.format('Resolution', tuple(img.GetSpacing())))
+
+size    = list(img.GetSize())
+size[2] = args.slcrange[1] - args.slcrange[0]
+
+region = sitk.RegionOfInterestImageFilter()
+if args.debug:
+    region.DebugOn()
+region.SetRegionOfInterest([0, 0, int(args.slcrange[0]), size[0], size[1], size[2]])
+
+n_img = region.Execute(img)
+
+# exporting result
+print('')
+print('Saving {}'.format(args.output))
+print(tpl.format('Size',       tuple(n_img.GetSize())))
+print(tpl.format('Origin',     tuple(n_img.GetOrigin())))
+print(tpl.format('Resolution', tuple(n_img.GetSpacing())))
+
+sitk.WriteImage(n_img, args.output)
+
+print('')
+print('All done.')

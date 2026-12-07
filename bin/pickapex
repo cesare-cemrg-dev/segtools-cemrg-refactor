@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+
+import sys
+import argparse
+import numpy as np
+
+from segtools import pca
+from segtools import image
+
+parser = argparse.ArgumentParser()
+parser.add_argument('segmentation',
+                    help='Filename of tagged segmentation')
+parser.add_argument('lv_cavity',
+                    type=int,
+                    help='Label of LV cavity')
+parser.add_argument('base',
+                    type=int,
+                    help='Label of LA or other region with a more basal '
+                        +'centroid than the LV cavity')
+parser.add_argument('pts',
+                    help='CARP points file')
+parser.add_argument('vtx',
+                    help='CARP vertex file of endo- or epicardial surface')
+args = parser.parse_args()
+
+# Get principal directions from segmentation
+segmentation = image.read(args.segmentation)
+apic_basal = pca.apical_basal_direction(segmentation, args.lv_cavity,
+                                        args.base)
+basal_apical = -apic_basal
+
+# Parse vertex file
+with open(args.vtx) as vtx_file:
+    # Dump header
+    vtx_file.readline()
+    vtx_file.readline()
+    # Parse remainder
+    vtx = [int(l.strip()) for l in vtx_file]
+
+with open(args.pts) as pts_file:
+    # Dump header
+    pts_file.readline()
+
+    pts_iter = enumerate(pts_file)
+    
+    # First
+    nextpt = vtx[0]
+    # Scan to first
+    ipt = -1
+    while ipt < nextpt:
+        ipt, line = next(pts_iter)
+
+    coord = np.array([float(v) for v in line.split()]) 
+    best = ipt
+    best_score = np.dot(basal_apical, coord)
+
+    # Go through rest and update best
+    for nextpt in vtx[1:]:
+        while ipt < nextpt:
+            ipt, line = next(pts_iter)
+
+        coord = np.array([float(v) for v in line.split()]) 
+        score = np.dot(basal_apical, coord)
+        if score > best_score:
+            best = ipt
+            best_score = score
+
+tpl = 'Most apical node in vertex file was #{} (score {})\n'
+sys.stderr.write(tpl.format(best, best_score))
+sys.stdout.write('1\nextra\n{}\n'.format(best))

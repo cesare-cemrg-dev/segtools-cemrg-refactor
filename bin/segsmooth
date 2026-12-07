@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+
+"""
+Smooth a multi-label image segmentation using a Graph-Laplacian algorithm.
+"""
+
+epilog = """
+Selections for the --fuzz-factor-selection option are defined using the labels
+of the input image. For example, to select all points bounding labels 1 and two,
+use "1+2". Allowed operators are "|" (union), "-" (difference), "&"
+(intersection), "^" (symmetric difference) and "!" (not). Operators are always
+applied left-to-right, except for "!", which is always applied to the following
+value, and instructions may be grouped by parentheses.
+
+The full --fuzz-factor-selection argument would then be something like:
+
+    "--fuzz-factor-selection (1|2)-3 1.0"
+
+to specify a fuzz-factor of 1.0 on that selection.
+"""
+
+import sys
+import argparse
+import numpy as np
+
+from segtools import image
+from segtools import cmdline
+from segtools import polydata
+from segtools.polydata import smooth
+from segtools.polydata import tools as pdtools
+from segtools.polydata.segmentation import MultilabelSegmentation
+
+def sanity_check(stack, resolution, args):
+
+    if len(args.label_group) == 0:
+        print('ERROR: Must provide at least one label group with -l/--label-group')
+        sys.exit(1)
+
+    labels      = pdtools.vtknp.vtk_to_numpy(stack.GetPointData().GetArray(0))
+    labels_uniq = np.unique(labels[:])
+
+    # by default remove label 0 (bath) for the next checks
+    ix          = np.where(np.isin(labels_uniq, 0))
+    labels_uniq = np.delete(labels_uniq, ix)
+
+
+    for userlabels in args.label_group:
+
+        # store current list index
+        userlabels_idx = args.label_group.index(userlabels)
+
+        if 0 in userlabels:
+            print('Warning: 0 Label detected. 0 labeling is not supported!!!')
+
+        # delete non-present labels given by the user
+        ghostlabels = np.setdiff1d(userlabels, labels_uniq)
+        if ghostlabels.size != 0:
+            # remove ghostlabels
+            args.label_group.remove(userlabels)
+            ix               = np.where(np.isin(userlabels, ghostlabels))
+            userlabels       = np.delete(userlabels, ix)
+
+            print('Warning: removed ghost labels {} from input!!!'.format(ghostlabels))
+            print('Pool of present labels: {} and [0]'.format(labels_uniq))
+
+            if userlabels.size != 0:
+                args.label_group.insert(userlabels_idx, list(userlabels))
+
+    if len(args.label_group) == 0:
+        print('ERROR: Must provide at least one label group with -l/--label-group')
+        sys.exit(1)
+
+    # print warning if the units for setting the rendering resolution is
+    # possibly misunderstood/incorrect/screwed
+    comp = max(np.array(args.resolution)/np.array(resolution))
+    if comp > 10.:
+        print('Warning: The maximum voxel size in the image stack is {:3f} au'.format(comp))
+        print('         Considerable downsampling may lead to segfaults during the rendering stage!')
+
+    return args
+
+parser = argparse.ArgumentParser(description=__doc__, epilog=epilog)
+
+parser.add_argument('infile',
+                    help='name of input file or input file pattern '
+                         '(e.g. img.vtk or img_%%04d.png)')
+parser.add_argument('outfile',
+                    help='name of output file or output file pattern '
+                         '(e.g. img.vtk or img_%%04d.png)')
+
+parser.add_argument('-l', '--label-group', metavar='LAB',
+                    type=int, nargs='+', action='append', default=[],
+                    help='specify label group to smooth the external surface '
+                         'of')
+
+smoothopts = cmdline.smoothing(parser, True)
+
+smoothopts.add_argument('-ffs', '--fuzz-factor-selection', metavar='FFS',
+                        nargs=2, action='append',
+                        help='override fuzz-factor on specific selections - '
+                             'first argument is the selection and the second '
+                             'is the fuzz-factor')
+
+cmdline.rendering(parser)
+
+parser.add_argument('--save-surfaces', metavar='BASENAME',
+                    help='specify basename to save smoothed surfaces to')
+parser.add_argument('--show',
+                    action='store_true',
+                    help='show surface graphics of reconstruction.')
+
+args = parser.parse_args()
+
+# Load source image
+input_image = image.read(args.infile)
+
+origin     = input_image.GetOrigin()
+shape      = input_image.GetDimensions()
+resolution = input_image.GetSpacing()
+
+# check user input
+args       = sanity_check(input_image, resolution, args)
+
+# Generate segmentation object from image and specified label groups
+segmentation = MultilabelSegmentation(input_image, args.label_group)
+
+# Show unsmoothed polydata
+if args.show:
+    for pdat in segmentation.polydata():
+        pdtools.show(pdat)
+
+# Get merged surfaces
+global_points, collections = segmentation.merge_surfaces()
+
+
+fuzz_factor = np.array([args.fuzz_factor] * 3)
+# Work out by-point fuzz factor
+if args.fuzz_factor_selection is not None:
+    # Initialise all point to global value
+    fuzz_factor = np.ones((global_points.npoints(), 3)) * fuzz_factor
+    # Overwrite fuzz_factor for all others
+    for selection, factor in args.fuzz_factor_selection:
+        fuzz_factor[global_points.filter(selection), :] = float(factor)
+
+if args.voxel_units:
+    # Multiply fuzz_factor by voxel sizes
+    fuzz_factor *= np.array(resolution)
+
+# Perform laplacian based regularization of polydata
+opts = [fuzz_factor, args.iterations, args.soft_constraint]
+smooth.smooth_mergedsurface_collections(collections, global_points, *opts)
+
+# Show smoothed polydata
+if args.show:
+    for pdat in segmentation.polydata():
+        pdtools.show(pdat)
+
+# Save the smoothed surfaces
+if args.save_surfaces is not None:
+    for i, surf in enumerate(segmentation.polydata()):
+        filename = '{}_{:03d}.elem'.format(args.save_surfaces, i)
+        polydata.write(surf, filename, False)
+
+# Provide cmdline info on polydata bounding box
+lower_bound, upper_bound = segmentation.bounding_box()
+
+# Determine new image dimensions
+arguments = (args, origin, resolution, shape, lower_bound, upper_bound)
+origin, resolution, shape = cmdline.new_imagevol_info(*arguments)
+
+# Render polydata as images
+out_image = segmentation.render(shape, resolution, origin,
+                                clamp_edge_range=args.fuzz_factor,
+                                method=args.render_method)
+
+# Write image to file
+image.write(out_image, args.outfile)

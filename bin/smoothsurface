@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+
+"""
+Smooth a surface mesh using a Graph-Laplacian algorithm.
+
+Note: The fuzz-factor correlates to the distance nodes are allowed to be moved
+      without being penalized. In this application one needs to take the
+      !! MESH RESOLUTION !! into account.
+"""
+
+import os
+import argparse
+from segtools import polydata
+from segtools.polydata import smooth
+from segtools import cmdline
+
+parser = argparse.ArgumentParser()
+parser.add_argument('input')
+parser.add_argument('output')
+cmdline.smoothing(parser)
+
+args = parser.parse_args()
+
+surface_mesh = polydata.read(args.input)
+smooth.smooth_polydata(surface_mesh, args.fuzz_factor, args.iterations,
+                       args.soft_constraint)
+polydata.write(surface_mesh, args.output)
+print('Done.')

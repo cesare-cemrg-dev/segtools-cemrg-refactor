@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""
+Combine segmentations together. Each successive input file overwrites the tags
+from previous files.
+"""
+
+import argparse
+import SimpleITK as sitk
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('inputs',
+                    nargs='+',
+                    help='Image segmentation to check for holes in')
+parser.add_argument('output',
+                    help='File to store binary of found holes')
+args = parser.parse_args()
+
+# Load first image
+img = sitk.ReadImage(args.inputs[0])
+
+for fname in args.inputs[1:]:
+
+    # Load image
+    img2 = sitk.ReadImage(fname)
+
+    # Mask and add on new labels
+    img = sitk.MaskNegated(img, img2) + img2
+
+# Write out new image
+sitk.WriteImage(img, args.output)

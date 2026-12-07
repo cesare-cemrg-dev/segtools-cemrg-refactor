@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+
+"""
+Add a wall to a segmentation by dilating a blood pool.
+"""
+
+import argparse
+
+from segtools import image
+from segtools import vtknumpy
+from segtools.exten.dilate import dilate
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='input segmentation')
+parser.add_argument('output',
+                    help='output segmentation with added wall')
+parser.add_argument('--cavity',
+                    type=int, default=12, nargs='+',
+                    help='tag of cavity to add wall to')
+parser.add_argument('--erode',
+                    type=int, default=[0], nargs='+',
+                    help='list of compartment tags the wall grows into, '
+                         'by default bath: 0')
+parser.add_argument('--wall',
+                    type=int, default=2,
+                    help='tag of new wall')
+parser.add_argument('--kernel-radius',
+                    type=int, default=1,
+                    help='thickness in voxels of new wall')
+parser.add_argument('--iterations',
+                    type=int, default=1,
+                    help='number of dilation iterations to apply')
+
+args = parser.parse_args()
+
+
+# Load input data
+segmentation = image.read(args.input,  dtype='unsigned char')
+npseg        = vtknumpy.vtkimage_to_numpy(segmentation)
+
+for cavity in args.cavity:
+    dilate(npseg, cavity, args.erode, args.wall,
+           iterations=args.iterations, kernel_size=args.kernel_radius,
+           verbose=True)
+
+# Write out remapped
+image.write(segmentation, args.output)

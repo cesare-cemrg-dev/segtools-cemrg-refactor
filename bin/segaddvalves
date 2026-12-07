@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+
+import argparse
+from segtools import image
+from segtools.exten.valves import valves
+
+parser = argparse.ArgumentParser()
+parser.add_argument('source',
+                    help='Source image to add valves to')
+parser.add_argument('output',
+                    help='Filename to write result to')
+parser.add_argument('-v', '--valve',
+                    type=int, nargs=3, default=[], action='append',
+                    help='Two tags to create valve at interface of, followed by new valve tag')
+parser.add_argument('-d', '--dilations',
+                    type=int, default=0,
+                    help='Number of dilation steps to apply to generated valves')
+parser.add_argument('-k', '--kernel-size',
+                    type=int, default=1,
+                    help='Size of kernel for dilations')
+args = parser.parse_args()
+
+if len(args.valve) == 0:
+    raise Exception('Did not specify any valves to generate')
+
+# valves expects list of tuples
+args.valve = [tuple(l) for l in args.valve]
+
+# Load input data
+segmentation = image.read(args.source,  dtype='unsigned char')
+npseg = image.vtkimage_to_numpy(segmentation)
+
+valves(npseg, args.valve,
+       dilations=args.dilations, kernel_size=args.kernel_size,
+       verbose=True)
+
+# Write out remapped
+image.write(segmentation, args.output)

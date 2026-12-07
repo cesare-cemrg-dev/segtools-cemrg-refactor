@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""
+Check segmentation for disconnected components to make sure there are no holes.
+Fill holes and export the binary mask plus the updated segmentation.
+"""
+
+# Check for hole-removing filters:
+# https://pyscience.wordpress.com/2014/10/19/image-segmentation-with-python-and-simpleitk/
+
+import os
+import sys
+import argparse
+import copy
+import SimpleITK as sitk
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawTextHelpFormatter)
+parser.add_argument('input',
+                    help='Image segmentation to check for holes in and fill them up')
+parser.add_argument('output',
+                    help='Basefilename to store modified image stack.')
+parser.add_argument('-l', '--labels',
+                    type=int, default=[], nargs='+',
+                    help='Labels present in the input to be stored to a separate file. '
+                         'Default: None')
+parser.add_argument('-v', '--verbose',
+                    action='store_true',
+                    help='Provide more output information.')
+args  = parser.parse_args()
+
+
+img   = sitk.ReadImage(args.input)
+mask  = None
+imgid = img.GetPixelID()
+
+# get the tags used here
+tags = np.unique(sitk.GetArrayFromImage(img))
+
+
+for tag in args.labels:
+    # SimpleITK wants a proper python int
+    tag = int(tag)
+
+    # provide status information
+    print('... processing label {}'.format(tag))
+
+    # create a mask to zero out all tags other than the ones given by the user
+    if not tag:
+        # skip bath tag
+        continue
+    elif not tag in args.labels:
+        continue
+
+    # Get binary image of this tag
+    _mask = sitk.Equal(img, tag)
+    _mask = sitk.Cast(_mask, imgid)
+
+    # sum up all masks
+    if mask is None:
+        mask = _mask
+    else:
+        mask = sitk.Add(mask, _mask)
+
+
+# multiply image with mask to zero out labels which are not listed in the extraction list
+nimg = sitk.Multiply(img, mask)
+nimg = sitk.Cast(nimg, imgid)
+
+if args.verbose:
+    # final check, if we extracted the correct labels
+    ntags = np.unique(sitk.GetArrayFromImage(nimg))
+    print('Remaining tags in the output stack: {}'.format(ntags))
+
+# Store output
+sitk.WriteImage(nimg, args.output)
+
+print('Done.')

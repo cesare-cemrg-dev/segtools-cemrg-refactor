@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+
+import argparse
+import numpy as np
+
+from segtools import image
+from segtools import pca
+from segtools.exten import cushion
+from segtools.vtkcompat import vtk
+
+parser = argparse.ArgumentParser()
+parser.add_argument('input',
+                    help='Input segmentation')
+parser.add_argument('output',
+                    help='Output segmentation with cushion added')
+parser.add_argument('--pca-source',
+                    help='Lower resolution segmentation to compute PCA on')
+
+parser.add_argument('--cavity',
+                    type=int, default=11,
+                    help='LV cavity tag (default: 11)')
+parser.add_argument('--base',
+                    type=int, default=13,
+                    help='Tag of label with centroid in more basal location '
+                         'than LV')
+parser.add_argument('--cushion',
+                    type=int, default=32,
+                    help='Tag of new cushion block')
+parser.add_argument('--cushion-base',
+                    type=int, default=33,
+                    help='Tag of base of new cushion block')
+
+parser.add_argument('--shape',
+                    choices=['cone', 'cylinder'], default='cone',
+                    help='Select cushion shape (default: cone)')
+parser.add_argument('--angle',
+                    type=float, default=15,
+                    help='Cone half angle, in degrees (default: 15)')
+parser.add_argument('--radius',
+                    type=float, default=20,
+                    help='Cylinder radius (default: 20)')
+parser.add_argument('--length',
+                    type=float, default=60,
+                    help='Cushion length from cavity centre (default: 60)')
+parser.add_argument('--base-thickness',
+                    type=float, default=1,
+                    help='Thickness of cushion base (default: 1)')
+
+parser.add_argument('--padding',
+                    type=int, default=1,
+                    help='When the image must be expanded to accommodate '
+                         'cushion, how much padding to use (default: 1)')
+
+parser.add_argument('--reverse-direction', 
+                    default=False, action='store_true', 
+                    help='Draw cushion in reverse direction (default: False)')
+
+args = parser.parse_args()
+
+#path = '2014-12-09_withbc.vtk'
+if args.pca_source is None:
+    img = image.read(args.input, dtype='unsigned char')
+else:
+    img = image.read(args.pca_source)
+
+print('Determining apical-basal direction')
+centre = pca.image_centroid(img, args.cavity)
+apic_basal = pca.apical_basal_direction(img, args.cavity, args.base)
+
+if args.reverse_direction:
+    apic_basal *= -1.0
+
+if args.pca_source is not None:
+    img = image.read(args.input, dtype='unsigned char')
+
+
+# Determine cushion bounds
+
+# Get vectors perpendicular to cushion axis
+perp1 = np.cross(-apic_basal, [1., 0., 0.])
+if np.linalg.norm(perp1) < 0.0001:
+    perp1 = np.cross(-apic_basal, [0., 1., 0.])
+perp2 = np.cross(-apic_basal, perp1)
+
+# Normalise them
+perp1 /= np.linalg.norm(perp1)
+perp2 /= np.linalg.norm(perp2)
+
+# Scale by cushion base radius
+if args.shape == 'cone':
+    radius = args.length * np.tan(args.angle * np.pi/180.)
+elif args.shape == 'cylinder':
+    radius = args.radius
+else:
+    radius = args.radius
+
+perp1 *= radius
+perp2 *= radius
+
+# Get centre of cushion base
+cushion_base = centre - apic_basal / np.linalg.norm(apic_basal) * args.length
+
+# Get list of points on cushion edges
+edges = [centre]
+for theta in np.linspace(0, 2*np.pi, 101):
+    edges.append(cushion_base
+                 + perp1 * np.cos(theta)
+                 + perp2 * np.sin(theta))
+edges = np.array(edges)
+
+# Get extent of cushion edges
+cushion_lower = edges.min(axis=0)
+cushion_upper = edges.max(axis=0)
+
+# See if we need to expand image to make space for cushion
+origin = np.array(img.GetOrigin())
+shape = np.array(img.GetDimensions())
+res = np.array(img.GetSpacing())
+
+upper = origin + shape * res
+if any(cushion_lower < origin) or any(cushion_upper > upper):
+    print('Padding image to make space for cushion')
+    
+    # Compute padding on lower left sides
+    lower_padding = origin - cushion_lower
+    lower_padding *= lower_padding > 0
+    # In voxels
+    lower_padding /= res
+    lower_padding = np.ceil(lower_padding).astype(int)
+    
+    # Compute padding on upper right sides
+    upper_padding = cushion_upper - (origin + shape * res)
+    upper_padding *= upper_padding > 0
+    # In voxels
+    upper_padding /= res
+    upper_padding = np.ceil(upper_padding).astype(int)
+    
+    # Add on extra zero-padding
+    lower_padding += (lower_padding != 0) * args.padding
+    upper_padding += (upper_padding != 0) * args.padding
+    
+    # Apply the padding
+    extent = img.GetExtent()
+    padder = vtk.vtkImageConstantPad()
+    padder.SetInputData(img)
+    padder.SetOutputWholeExtent(extent[0] - lower_padding[0],
+                                extent[1] + upper_padding[0],
+                                extent[2] - lower_padding[1],
+                                extent[3] + upper_padding[1],
+                                extent[4] - lower_padding[2],
+                                extent[5] + upper_padding[2])
+    padder.SetConstant(0)
+    padder.Update()
+   
+    # Replace img with padded image
+    img = padder.GetOutput()
+    
+    # Correct origin
+    origin -= lower_padding * res
+
+# Get numpy array of image
+npimg = image.vtkimage_to_numpy(img)
+
+if npimg.size > 2**31:
+    print('WARNING: The image (probably after automatic padding for the '
+          'cushion) has more than 2^31 voxels and will probably cause the '
+          'image writer to fail')
+
+# Get shape-specific fields
+if args.shape == 'cone':
+    func = cushion.cone
+    size_param = args.angle * np.pi/180.
+    print('Evaluating conical cushion')
+
+elif args.shape == 'cylinder':
+    func = cushion.cylinder
+    size_param = args.radius
+    print('Evaluating cylindrical cushion')
+
+# Compute cushion
+func(npimg, args.cushion,
+     tuple(centre), tuple(-apic_basal), args.length, size_param,
+     tuple(res), tuple(origin),
+     endthick=args.base_thickness, endtag=args.cushion_base)
+
+# Write image with cushion
+image.write(img, args.output)

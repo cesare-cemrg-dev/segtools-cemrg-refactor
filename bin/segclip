@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+
+import argparse
+import numpy as np
+
+from segtools import image
+from segtools import vtknumpy
+from segtools.exten.clip import clip
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument('input',
+                    help='input image file')
+parser.add_argument('output',
+                    help='output image file')
+parser.add_argument('--origin', metavar='O',
+                    type=float, nargs=3, default=(0., 0., 0.),
+                    help='origin of the clipping plane')
+parser.add_argument('--normal', metavar='N',
+                    type=float, nargs=3, default=(0., 0., 1.),
+                    help='normal of the clipping plane')
+parser.add_argument('--clip-tag',
+                    type=int, default=1,
+                    help='tag to clip')
+parser.add_argument('--to-tag',
+                    type=int, default=0,
+                    help='tag to assign to clipped voxels')
+
+parser.add_argument('--reverse-clip-distance',
+                    type=float,
+                    help='distance to clip behind the plane')
+parser.add_argument('--reverse-to-tag',
+                    type=int,
+                    help='tag to assign on reverse clip (default: same as '
+                         '--to-tag)')
+
+args = parser.parse_args()
+
+origin = np.array(args.origin)
+normal = np.array(args.normal)
+normal = normal / np.linalg.norm(normal)
+
+# Read the segmentation
+img = image.read(args.input, dtype='unsigned char')
+
+resolution = tuple(img.GetSpacing())
+imorigin   = tuple(img.GetOrigin())
+
+# Get numpy array of image
+npimg = vtknumpy.vtkimage_to_numpy(img)
+
+print("Clipping segmentation at plane:")
+tpl = "    {0}: [{1[0]}, {1[1]}, {1[2]}]"
+print(tpl.format('Origin', origin))
+print(tpl.format('Normal', normal))
+print("    From:   {}".format(args.clip_tag))
+print("    To:     {}".format(args.to_tag))
+
+# Perform clip
+clip(npimg, args.clip_tag, tuple(origin), tuple(normal),
+     resolution, imorigin, args.to_tag)
+
+# Perform the reverse clip?
+if args.reverse_clip_distance is not None:
+    
+    to_tag = args.to_tag if args.reverse_to_tag is None else args.reverse_to_tag
+    reverse_clip_origin = origin - normal * args.reverse_clip_distance
+
+    print("Clipping behind plane:")
+    print("    Distance: {}".format(args.reverse_clip_distance))
+    print("    From:     {}".format(args.clip_tag))
+    print("    To:       {}".format(to_tag))
+
+    clip(npimg, args.clip_tag, tuple(reverse_clip_origin), tuple(normal),
+         resolution, imorigin, to_tag)
+
+# Write modified image
+image.write(img, args.output)

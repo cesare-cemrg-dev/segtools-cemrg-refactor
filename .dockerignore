@@ -1,0 +1,17 @@
+# Never copy the host virtualenv (built for a different Python) into the image.
+.venv
+.venv/**
+
+# Build artefacts and caches — these caused `pip install -e` to choke on
+# bin/__pycache__ being treated as a script, and stale .so built for the host
+# Python won't load in the image.
+**/__pycache__
+**/__pycache__/**
+*.pyc
+*.so
+build
+build/**
+dist
+dist/**
+segtools.egg-info
+segtools.egg-info/**

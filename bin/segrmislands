@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""
+Check segmentation for disconnected components and integrate them into their
+neighborhood.
+"""
+
+# Check for hole-removing filters:
+# https://pyscience.wordpress.com/2014/10/19/image-segmentation-with-python-and-simpleitk/
+
+import argparse
+import SimpleITK as sitk
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawTextHelpFormatter)
+parser.add_argument('input',
+                    help='Image segmentation to check for holes in and fill them up')
+parser.add_argument('output',
+                    help='Basefilename to store modified image stack.')
+parser.add_argument('-b', '--blobsize',
+                    type=int,
+                    default=500,
+                    help='Maximum size of isolated blobs. Default: 500')
+parser.add_argument('-t', '--tags',
+                    default=None,
+                    nargs='+',
+                    type=int,
+                    action='append',
+                    help='Choose tags to be processed. Default: `all`')
+parser.add_argument('--dry',
+                    action='store_true',
+                    help='Learn about possible changes.')
+
+args              = parser.parse_args()
+kernelsize        = 1
+img               = sitk.ReadImage(args.input)
+img_filled        = img
+imgid             = img.GetPixelID()
+subblobs_combined = img
+subblobs_combined = sitk.Cast(subblobs_combined * 0., imgid) # start with empty mask
+imgid             = img.GetPixelID()
+all_fills         = 0
+isBinaryStack     = False
+
+# get tags present in the voxel stack
+tags = np.unique(sitk.GetArrayFromImage(img))
+if len(tags) == 2:
+    isBinaryStack = True
+
+# make sure that the user specified tag exists
+if args.tags is not None:
+    args.tags = np.squeeze(args.tags)
+    args.tags = np.intersect1d(tags, args.tags)
+
+    if not args.tags.size:
+        print('User specified tags are not available in the imagestack!')
+        print(' Tags present: {}'.format(tags))
+        print('Aborting...')
+        exit(1)
+else:
+    args.tags = tags
+
+
+for tag in args.tags:
+
+    # SimpleITK wants a proper python int
+    tag = int(tag)
+
+    # no need to process tag 0 (supposed to be the bath tag)
+    if not tag:
+        continue
+
+    # provide status information
+    print('...determining islands for tag {}'.format(tag))
+
+
+    # Get binary image of this tag
+    mask       = sitk.Equal(img, tag)
+
+    # Label binary image by blob size
+    components = sitk.ConnectedComponent(mask)
+    ordered    = sitk.RelabelComponent(components)
+
+    # Get image statistics
+    stats = sitk.StatisticsImageFilter()
+    stats.Execute(ordered)
+    #print stats
+    #sitk.WriteImage(ordered,        'ordered_t{}.nrrd'.format(tag))
+
+    numComponents = int(stats.GetMaximum())
+
+    # process isolated components
+    for comp in range(1, numComponents):
+        subblob     = sitk.Equal(ordered, comp)    # binary image of clustured sub-component
+        subblob     = sitk.Cast(subblob, imgid)
+        subblob_size = np.sum(sitk.GetArrayFromImage(subblob))
+
+        print('Current label {}: blob #{:3d}-{:3d}: {:8d} voxels'.format(tag,
+               comp, numComponents-1, subblob_size))
+
+        if subblob_size > args.blobsize:
+            # in case of a label for disconnected anatomical features, an additional
+            # limitation to the blob size needs to be applied
+            print('... skipping')
+            if comp == numComponents and isBinaryStack:
+                print('Unfortunately the last components subblob is larger than the default blob size.'
+                      ' No output will be written. Known code issue...')
+            continue
+        else:
+            all_fills += subblob_size
+
+
+        # cast uchar to ushort
+        #subbloblabel = np.unique(sitk.GetArrayFromImage(subblob))
+
+
+        if not isBinaryStack:
+            # get binary image of this clustured sub-component
+            subblob_inv         = sitk.Not(subblob)
+            if sitk.__version__.startswith('1'):
+                subblob_dilate      = sitk.BinaryDilate(subblob, kernelsize)
+            else:
+                subblob_dilate      = sitk.BinaryDilate(subblob, [kernelsize]*subblob.GetDimension())
+            subblob_dilate_size = np.sum(sitk.GetArrayFromImage(subblob_dilate))
+
+            #sitk.WriteImage(subblob,        'subblob_t{}-{}.nrrd'.format(tag, comp))
+            #sitk.WriteImage(subblob_dilate, 'subblob_dilate_t{}-{}.nrrd'.format(tag, comp))
+
+            # overlap?
+            tmp                      = sitk.Multiply(subblob_dilate, img)
+            uniq_labels, uniq_counts = np.unique(sitk.GetArrayFromImage(tmp), return_counts=True)
+            nz                       = uniq_labels.nonzero()
+            uniq_counts              = uniq_counts[nz]
+            uniq_labels              = uniq_labels[nz]
+
+            fill_color               = uniq_labels[np.argmax(uniq_counts)]
+
+            # delete subblob in original image
+            img_filled               = sitk.Multiply(img_filled, subblob_inv)
+
+            # add subblob with new fill color
+            img_filled               = sitk.Add(img_filled, sitk.Multiply(subblob, np.double(fill_color)))
+
+        else:
+            fill_color        = np.setdiff1d(tags, tag)
+            subblobs_combined = sitk.Or(subblobs_combined, subblob)
+
+            if comp == (numComponents-1):
+                # now it's time to finish
+                subblob_inv = sitk.Not(subblobs_combined)
+
+                # delete subblobs in original image
+                img_filled  = sitk.Multiply(img_filled, subblob_inv)
+                # overpaint subblobs with new fill color
+                img_filled  = sitk.Add(img_filled, sitk.Multiply(subblobs_combined, np.double(fill_color)))
+            else:
+                continue
+
+
+
+        print('... added to label {}'.format(fill_color))
+
+        del subblob, subblob_size, subblob_inv, fill_color, comp
+        if not isBinaryStack:
+            del subblob_dilate, subblob_dilate_size, uniq_counts, uniq_labels, tmp, nz
+        #del subbloblabel
+
+#    # export result for inspection
+#    if not args.dry:
+#        sitk.WriteImage(img_filled, 'image_t{}_relabelled.nrrd'.format(tag))
+
+
+# Store output
+if not args.dry:
+    sitk.WriteImage(img_filled, args.output)
+
+
+print('\n')
+print('Filled {} blobs.'.format(int(all_fills)))
+print('Done.')

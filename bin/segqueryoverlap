@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""
+Reassign tag labels in the segmentation.
+"""
+
+import argparse
+import numpy as np
+import SimpleITK as sitk
+
+def parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('input',
+                        type=str,
+                        help='Image segmentation to check for holes in')
+    parser.add_argument('-output',
+                        help='File to store binary of found holes')
+    parser.add_argument('-v', '--verbose',
+                        action='store_true',
+                        help='Provide more output information.')
+    return parser
+
+
+def main():
+    args = parser().parse_args()
+    #args.verbose = True
+
+    img = sitk.ReadImage(args.input)
+    img = sitk.Cast(img, sitk.sitkUInt8)
+    imgid = img.GetPixelID()
+
+    # Get the tags used here
+    tags = np.unique(sitk.GetArrayFromImage(img))
+    # exclude bath tag
+    tags = tags[tags > 0]
+    tags = np.asarray(tags, dtype=np.ushort)
+
+
+    # Construct mask of tags to be assigned
+    for ref_tag in tags:
+        # Get binary mask of image with reference tag
+        ref_mask = sitk.Equal(img, int(ref_tag))
+
+        if args.verbose:
+            sitk.WriteImage(ref_mask, args.input.replace('.nrrd', '.refmask.nrrd'))
+
+        for cmp_tag in tags:
+            # no need to compare with itself
+            if ref_tag == cmp_tag:  continue
+
+            print('Comparing label {} with label {}'.format(cmp_tag, ref_tag))
+
+            # get binary mask of image with comp_tag
+            cmp_mask = sitk.Equal(img, int(cmp_tag))
+
+            if args.verbose:
+                sitk.WriteImage(cmp_mask, args.input.replace('.nrrd', '.cmpmask.nrrd'))
+
+            # multiply both mask to detect intersections
+            overlay = sitk.Multiply(ref_mask, cmp_mask)
+            overlay = sitk.Cast(overlay, imgid)
+
+            uniq_labels, uniq_counts = np.unique(sitk.GetArrayFromImage(overlay), return_counts=True)
+            nz = uniq_labels.nonzero()
+            uniq_counts = uniq_counts[nz]
+            uniq_labels = uniq_labels[nz]
+
+            if np.asarray(nz).size:
+                print('There is an overlap between the labels {} and {}'.format(ref_tag, cmp_tag))
+                print('Number of overlapping voxels: {} [{}]'.format(int(uniq_counts), np.prod(overlay.GetSize())))
+
+
+if __name__ == "__main__":
+    main()

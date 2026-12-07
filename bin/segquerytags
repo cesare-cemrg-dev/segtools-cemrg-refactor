@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+List tags/labels present in image dataset.
+"""
+
+import os
+import sys
+import argparse
+import SimpleITK as sitk
+import numpy as np
+from   segtools import image
+
+
+def get_bbox(args, img):
+
+    # get image basics
+    origin = np.array(img.GetOrigin())
+    shape  = np.array(img.GetDimensions())
+    space  = img.GetSpacing()
+    res    = np.array(img.GetSpacing())
+    # upper  = origin + shape * res
+
+
+    # determine location of object within voxel stack
+    bounds = image.vtkimage_to_numpy(img)
+    lower_bound = np.zeros(3, int)
+    upper_bound = np.zeros(3, int)
+
+
+    # determine x-bounds
+    for col in np.arange(bounds.shape[0]):
+        if bounds[col, :, :].max() > 0:
+            lower_bound[0] = col
+            break
+    for col in reversed(np.arange(bounds.shape[0])):
+        if bounds[col, :, :].max() > 0:
+            upper_bound[0] = col
+            break
+
+    # determine y-bounds
+    for col in np.arange(bounds.shape[1]):
+        if bounds[:, col, :].max() > 0:
+            lower_bound[1] = col
+            break
+    for col in reversed(np.arange(bounds.shape[1])):
+        if bounds[:, col, :].max() > 0:
+            upper_bound[1] = col
+            break
+
+    # determine z-bounds
+    for col in np.arange(bounds.shape[2]):
+        if bounds[:, :, col].max() > 0:
+            lower_bound[2] = col
+            break
+    for col in reversed(np.arange(bounds.shape[2])):
+        if bounds[:, :, col].max() > 0:
+            upper_bound[2] = col
+            break
+
+    print
+    print('  Origin: [{:7.3f} {:7.3f} {:7.3f}]'.format(origin[0], origin[1], origin[2]))
+    print('  Shape:  [{:d} {:d} {:d}]'.format(shape[0], shape[1], shape[2]))
+    print('  Resolution: [{:d} {:d} {:d}]'.format(res[0], res[1], res[2]))
+    print('  Voxels  {}'.format(np.prod(shape)))
+    print
+    print('  Object: [{:4d} {:4d}]'.format(lower_bound[0], upper_bound[0]))
+    print('          [{:4d} {:4d}]'.format(lower_bound[1], upper_bound[1]))
+    print('          [{:4d} {:4d}]'.format(lower_bound[2], upper_bound[2]))
+
+    return img, origin, res, lower_bound, upper_bound
+
+
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawTextHelpFormatter)
+parser.add_argument('input',
+                    help='Image segmentation to list tags for')
+
+args = parser.parse_args()
+img  = sitk.ReadImage(args.input)
+
+# Get the tags used here
+tags = np.unique(sitk.GetArrayFromImage(img))
+
+
+
+# providing statistical information
+tpl = "  {0}: [{1[0]}, {1[1]}, {1[2]}]"
+print(tpl.format('Size',       tuple(img.GetSize())))
+print(tpl.format('Origin',     tuple(img.GetOrigin())))
+print(tpl.format('Resolution', tuple(img.GetSpacing())))
+
+
+
+print('')
+print('{} tags present:'.format(len(tags)))
+print('---------------')
+print(tags)
+print('')
+
+#for tag in tags:
+#    print tag

@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+
+"""
+Interactive application to select a clipping plane.
+"""
+
+import argparse
+
+from segtools import image
+from segtools.clipselect import clipselect
+
+parser = argparse.ArgumentParser()
+parser.add_argument('image',
+                    help='image to select plane in')
+parser.add_argument('--clip-label',
+                    type=int, nargs='+', default=[],
+                    help='labels to visualise clipping on')
+parser.add_argument('--parseable',
+                    action='store_true',
+                    help='write easily parseable output - line 1 origin, line '
+                         '2 normal')
+args = parser.parse_args()
+
+# Load image
+img = image.read(args.image)
+
+# Do the clip selection
+origin, normal = clipselect(img, args.clip_label)
+
+# When finished, print plane info
+if args.parseable:
+    tpl = '{0[0]} {0[1]} {0[2]}'
+    print(tpl.format(origin))
+    print(tpl.format(normal))
+else:
+    tpl = '{0}: [{1[0]}, {1[1]}, {1[2]}]'
+    print(tpl.format('Origin', origin))
+    print(tpl.format('Normal', normal))

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+
+"""
+convert
+
+3D image volume conversion tool, allowing conversion between:
+    - bmp
+    - jpeg
+    - inr
+    - nrrd
+    - png
+    - tiff
+    - vox
+    - vtk
+    - DICOM (read only)
+"""
+
+import argparse
+from segtools.convert import convert
+
+parser = argparse.ArgumentParser(epilog='Note: VOX data must be exported in '
+                                       +'single column to obtain correct conversion.')
+
+parser.add_argument('input',
+                    type=str,
+                    help='Input image file - image stacks (standard anatomical'
+                        + ' view) should specify a '
+                        +'sprintf style format string (e.g. file%%03d.png)')
+parser.add_argument('output',
+                    type=str,
+                    help='Output image file - image stacks should specify an '
+                        +'sprintf style format string (e.g. file%%03d.png)')
+parser.add_argument('--dicom',
+                    action='store_true',
+                    help='Specify a directory of DICOMs as input')
+parser.add_argument('--bin',
+                    action='store_true',
+                    help='Store data in binary mode. Default is RAW/ASCII.')
+
+size_grp = parser.add_mutually_exclusive_group()
+size_grp.add_argument('-r', '--resolution',
+                      type=float, nargs=3,
+                      help='Set the output image resolution')
+size_grp.add_argument('-e', '--extent',
+                      type=float, nargs=3,
+                      help='Set the full size of the output image')
+
+parser.add_argument('-o', '--origin',
+                    type=float, nargs=3,
+                    help='Set the output image origin (the centre of pixel '
+                        +'[0,0,0])')
+
+
+args = parser.parse_args()
+
+
+#if type(args.input)==unicode:
+#    args.input = args.input.encode('ascii', 'replace')
+#if type(args.output)==unicode:
+#  args.output = args.output.encode('ascii', 'replace')
+
+# Extra argument processing
+if args.resolution is not None:
+    if len(args.resolution) == 1: # Isotropic
+        args.resolution *= 3
+    elif len(args.resolution) != 3:
+        raise Exception('Invalid resolution')
+
+convert(args.input, args.output,
+        resolution=args.resolution,
+        extent=args.extent,
+        origin=args.origin,
+        dicom=args.dicom,
+        binary=args.bin)

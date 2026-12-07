@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""
+Reassign tag labels in the segmentation.
+"""
+
+import argparse
+import SimpleITK as sitk
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='Image segmentation to check for holes in')
+parser.add_argument('output',
+                    help='File to store binary of found holes')
+parser.add_argument('frm', metavar='from',
+                    nargs='+', type=int,
+                    help='Tags to reassign')
+parser.add_argument('to',
+                    type=int,
+                    help='New tag value to be assigned')
+args = parser.parse_args()
+
+img = sitk.ReadImage(args.input)
+
+
+# new tag values should stay below 255
+# some viewer may not be able to read the image stack in anymore
+#if args.to > 255:
+#    img = sitk.Cast(img, sitk.sitkUInt16)
+
+# Construct mask of tags to be assigned
+for tag in args.frm:
+    # Get binary mask excluding this tag
+    mask = sitk.NotEqual(img, tag)
+    # Apply it
+    img = sitk.Mask(img, mask, args.to)
+
+ #   #sitk.Show (img, "After casting to int16" )
+
+# Write out new image
+sitk.WriteImage(img, args.output)

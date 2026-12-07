@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""
+Convert a surface mesh to another format.
+
+To specify multiple files, separate by a pipe character "|" - by this means you
+can convert to from CARP .pts/.surf format.
+"""
+
+import argparse
+from segtools import polydata
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='input surface mesh file(s)')
+parser.add_argument('output',
+                    help='output surface mesh file(s)')
+args = parser.parse_args()
+
+pdat = polydata.read(args.input)
+polydata.write(pdat, args.output)

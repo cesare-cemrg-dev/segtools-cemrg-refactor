@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+
+import argparse
+
+from segtools import cmdline
+from segtools import carp
+from segtools.polydata import smooth
+
+parser = argparse.ArgumentParser(description='Increasing resolution of image slices of \
+3-dimensional object by using the Graph-Laplacian as regularization.')
+
+parser.add_argument('infile',
+                    help='Name of input file or input file pattern '
+                        +'(e.g. img.vtk or img_%%04d.png)')
+parser.add_argument('outfile',
+                    help='Name of output file or output file pattern '
+                        +'(e.g. img.vtk or img_%%04d.png)') 
+
+parser.add_argument('--passes',
+                    type=int, default=2,
+                    help='number of times to apply smoothing (each with -i '
+                         'iterations)')
+parser.add_argument('-i', '--iterations', metavar='ITER',
+                    type=int, default=5000,
+                    help='number of iterations for Graph-Laplacian algorithm '
+                         '(default: 5000).')
+parser.add_argument('--factor',
+                    type=float, default=0.4,
+                    help='relation of minimal height of adjecent element to the'
+                         ' allowed movement')
+
+args = parser.parse_args()
+
+# Read data
+name = args.infile
+points = carp.read_carppts_numpy(name + '.pts')
+surf   = carp.read_carpsurf_numpy(name + '.heart.surf')
+elem   = carp.read_carpelem_numpy(name + '.elem')
+   
+# Do the smoothing
+newpts = smooth.smooth_mesh3d_surface(points, surf, elem, args.factor,
+                                      args.passes, args.iterations)
+
+# Write out the smoothed points
+carp.write_carppts_numpy(newpts, args.outfile)

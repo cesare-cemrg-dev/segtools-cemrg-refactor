@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""
+Extract a number of slices from a given image stack.
+"""
+
+import argparse
+import SimpleITK as sitk
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('input',
+                    help='input image')
+parser.add_argument('output',
+                    help='output image')
+parser.add_argument('--padding',
+                    type=int,
+                    default=10,
+                    help='number of voxels to be added as boundary to all non-zero labels')
+parser.add_argument('--debug', '-d',
+                    action='store_true',
+                    help='Output additional debug information.')
+args = parser.parse_args()
+
+
+# load image
+print('Loading {}'.format(args.input))
+img = sitk.ReadImage(args.input)
+
+
+# convert the image to a  numpy array, will be used to convert from coordinates from world to voxel and vice versa
+img_arr = sitk.GetArrayFromImage(img)
+nz      = np.nonzero((img_arr > 0))
+
+# bounding box in cartesian coordinates
+bbox_ll_world = min(nz[0]), min(nz[1]), min(nz[2])
+bbox_ur_world = max(nz[0]), max(nz[1]), max(nz[2])
+
+# bounding box in voxel coordinates
+bbox_ll_img = np.asarray(bbox_ll_world[::-1]) - args.padding
+bbox_ur_img = np.asarray(bbox_ur_world[::-1]) + args.padding
+# avoid negative boundaries
+bbox_ll_img = bbox_ll_img.clip(min=0)
+bbox_ur_img = bbox_ur_img.clip(min=0) # although very unlikely to really be negative
+# avoid exceeding the ur boundaries
+bbox_ur_img = np.minimum(bbox_ur_img, img_arr.shape[::-1])
+# calculate new image stack size
+bbox_sz_img = bbox_ur_img - bbox_ll_img
+
+
+# providing statistical information
+tpl = "  {0}: [{1[0]}, {1[1]}, {1[2]}]"
+print(tpl.format('Size',       tuple(img.GetSize())))
+print(tpl.format('Origin',     tuple(img.GetOrigin())))
+print(tpl.format('Resolution', tuple(img.GetSpacing())))
+
+
+region = sitk.RegionOfInterestImageFilter()
+if args.debug:
+    region.DebugOn()
+region.SetRegionOfInterest(np.concatenate((bbox_ll_img, bbox_sz_img), axis=0).tolist())
+
+
+n_img = region.Execute(img)
+
+# exporting result
+print('')
+print('Saving {}'.format(args.output))
+print(tpl.format('Size',       tuple(n_img.GetSize())))
+print(tpl.format('Origin',     tuple(n_img.GetOrigin())))
+print(tpl.format('Resolution', tuple(n_img.GetSpacing())))
+
+sitk.WriteImage(n_img, args.output)
+
+print('')
+print('All done.')

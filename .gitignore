@@ -1,0 +1,18 @@
+*.pyc
+*.swp
+*.so
+*.egg-info
+build
+dist
+.idea*
+.venv
+
+# byte-compiled cache directories
+__pycache__/
+
+# OS/editor cruft
+.DS_Store
+
+# Claude Code working directory (planning notes, logs, per-user settings)
+.claude/
+CLAUDE.md

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Check segmentation for disconnected components to make sure there are no holes.
+Fill holes and export the binary mask plus the updated segmentation.
+"""
+
+# Check for hole-removing filters:
+# https://pyscience.wordpress.com/2014/10/19/image-segmentation-with-python-and-simpleitk/
+
+import os
+import sys
+import argparse
+import SimpleITK as sitk
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawTextHelpFormatter)
+parser.add_argument('input',
+                    help='Image segmentation to check for holes in and fill them up')
+parser.add_argument('output',
+                    help='Basefilename to store modified image stack.')
+parser.add_argument('-b', '--blobsize',
+                    type=int,
+                    default=500,
+                    help='Maximum size of isolated blobs. Default: 500')
+parser.add_argument('-k', '--kernel',
+                    type=int,
+                    default=3,
+                    help='Size of dilation kernel, supporting to fill detected '
+                         'holes. Default: 3')
+
+
+args  = parser.parse_args()
+
+img        = sitk.ReadImage(args.input)
+img_filled = img
+imgid      = img.GetPixelID()
+holes      = {}
+num_holes  = 0
+cur_fills  = 0
+all_fills  = 0
+
+# Get the tags used here
+tags = np.unique(sitk.GetArrayFromImage(img))
+
+print('Searching for holes in tags', tags)
+
+for srctag in tags:
+
+    # no need to process tag 0 (supposed to be the bath tag)
+    if not srctag:
+        continue
+
+    # provide status information
+    print('...determining holes for tag {}'.format(srctag))
+
+    # SimpleITK wants a proper python int
+    srctag = int(srctag)
+    
+    # Get binary image of this tag
+    mask   = sitk.Equal(img, srctag)
+
+    # Label binary image by blob size
+    components = sitk.ConnectedComponent(mask)
+    ordered    = sitk.RelabelComponent(components)
+
+    # Get image statistics
+    stats = sitk.StatisticsImageFilter()
+    stats.Execute(ordered)
+    #print stats
+    #sitk.WriteImage(ordered,        'ordered_t{}.nrrd'.format(srctag))
+
+    num_components = int(stats.GetMaximum())
+    if num_components < 2:
+        # there is only one object besides the background
+        # let's start over
+        print('   none found')
+        continue
+
+    # found disconnected components
+    print('   found holes')
+    for comp in range(1,num_components):
+        blobs = sitk.Equal(ordered, comp)
+        blobs = sitk.Cast(blobs, imgid)
+
+        # in case of a label for disconnected anatomical features, an additional
+        # limitation to the blob size needs to be applied
+        if np.sum(sitk.GetArrayFromImage(blobs)) > args.blobsize:
+            print('   skipping hole of size {} voxels'.format(np.sum(sitk.GetArrayFromImage(blobs))))
+            continue
+
+        if not holes:
+            holes = blobs
+        else:
+            sys.stdout.write('   processing hole {0:3d}/{1:3d}\r'.format(comp,num_components-1))
+            sys.stdout.flush()
+            holes = sitk.Add(holes, blobs)
+    del stats, mask, components, num_components, srctag, ordered, blobs
+
+
+# cast uchar to ushort
+holes      = sitk.Cast(holes, imgid)
+tags_check = np.unique(sitk.GetArrayFromImage(holes))
+num_holes  = np.sum(sitk.GetArrayFromImage(holes))
+sitk.WriteImage(holes, args.output +  '.holes.nrrd')
+
+
+# dilate original imagestack label by label and check if the result
+# overlaps with a hole
+for srctag in reversed(tags):
+    # no need to process tag 0 (supposed to be the bath tag)
+    if not srctag:
+        continue
+    else:
+        srctag = int(srctag)
+
+    # get binary image of this tag
+    mask        = sitk.Equal(img, srctag)
+    mask        = sitk.Cast(mask, imgid)
+    mask_dilate = sitk.BinaryDilate(mask,args.kernel)
+    mask_dilate = sitk.Cast(mask_dilate, imgid) # uchar to ushort
+
+    #sitk.WriteImage(mask,        'mask_t{}.nrrd'.format(srctag))
+    #sitk.WriteImage(mask_dilate, 'mask_dilate_t{}.nrrd'.format(srctag))
+
+    # overlap?
+    mask_filled     = sitk.And(mask_dilate, holes)
+    mask_filled_inv = sitk.Not(mask_filled)
+
+    curr_labels = np.unique(sitk.GetArrayFromImage(mask_filled))
+    cur_fills   = np.sum(sitk.GetArrayFromImage(mask_filled))
+    all_fills  += cur_fills
+
+    print('   Filled {} voxels within label {}'.format(cur_fills, srctag))
+
+    # change mask to image values back
+    mask_filled = sitk.Multiply(mask_filled, srctag)
+    mask_filled = sitk.Cast(mask_filled, imgid)
+
+    # delete values at locations which shall receive new values
+    img_filled  = sitk.Multiply(img_filled, mask_filled_inv)
+    # remove hole information
+    holes       = sitk.Multiply(holes, mask_filled_inv)
+
+    # merge with original image
+    img_filled  = sitk.Add(img_filled, mask_filled)
+    del mask, mask_dilate, mask_filled, mask_filled_inv, cur_fills, curr_labels
+
+# Store output
+sitk.WriteImage(img_filled, args.output)
+
+
+print('\n')
+print('Filled {} holes.'.format(int(all_fills)))
+print('Done.')

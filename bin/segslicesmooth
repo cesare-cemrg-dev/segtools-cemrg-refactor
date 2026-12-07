@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+
+import argparse
+
+from segtools import cmdline
+from segtools import image
+from segtools import polydata
+from segtools.polydata import smooth
+from segtools.polydata import slice as pdslice
+
+# Set up command line parser
+parser = argparse.ArgumentParser()
+parser.add_argument('input',
+                    help='path of input slice segmentation')
+parser.add_argument('output',
+                    help='path of output surface mesh')
+parser.add_argument('-t', '--tissue',
+                    type=int, nargs='+',
+                    help='image labels to consider as tissue')
+parser.add_argument('--thickness',
+                    type=float, default=1.0,
+                    help='thickness of the generated slice')
+cmdline.smoothing(parser)
+
+args = parser.parse_args()
+
+# Read image volume
+input_image = image.read(args.input)
+
+# Extract image slice
+slce = image.autoslice(input_image)
+
+# Binarise
+if args.tissue is None:
+    binary = image.neq(slce, 0)
+else:
+    binary = image.in_(slce, args.tissue)
+
+# Extract contours
+pdata = image.marching_squares(binary)
+
+# Smooth contours
+smooth.smooth_polydata(pdata, args.fuzz_factor, args.iterations,
+                       args.soft_constraint)
+
+# Extrude smoothed contour into surface mesh
+extruded = pdslice.extrude(pdata, 0.0, args.thickness)
+
+# Write the surface mesh
+polydata.write(extruded, args.output)
