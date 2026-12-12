@@ -64,10 +64,10 @@ def smooth_mergedsurface_collections(collections, gpoints, *args, **kwargs):
 
     # Construct the Laplacian operator
     laplace = get_operator_multi(edgesets, gpoints.npoints())
-    
+
     # Smooth
     points = gpoints.points()
-    u = laplacian_smoothing(points, laplace, *args, **kwargs).T
+    u = laplacian_smoothing(points, laplace, *args, blocks=True, **kwargs).T
 
     # Assign points back onto original meshes
     gpoints.assign_points(u)
@@ -227,14 +227,26 @@ def get_operator_multi(edgesets, npoints):
     return laplace.tocsr()
 
 def laplacian_smoothing(points, laplace, fuzz_factor, maxiter, ld=None,
-                        coord_fix=[]):
-    
-    # Norm estimate
-    u = np.random.rand(laplace.shape[1])
+                        coord_fix=[], blocks=False):
+
+    # Norm estimate. The start vector sets the step sizes (sigma, tau), so a
+    # fixed seed makes the output repeatable (it used to be unseeded). Same
+    # numbers as np.random.seed(0); np.random.rand(...), without touching the
+    # global random state.
+    u = np.random.RandomState(0).rand(laplace.shape[1])
+    # (laplace.T * laplace) * u, with the matrix product computed once
+    # instead of in every iteration (same matrix, same result)
+    ltl = laplace.T * laplace
     for i in range(10):
-        u = laplace.T * laplace * u
+        u = ltl * u
         normsqr = sum(u**2)
         u /= np.sqrt(normsqr)
+
+    # SEGTOOLS_FAST_SMOOTH=0 runs the original loop (for comparisons)
+    import os
+    if blocks and not coord_fix and os.environ.get("SEGTOOLS_FAST_SMOOTH", "1") != "0":
+        return _laplacian_smoothing_blocks(points, laplace, fuzz_factor,
+                                           maxiter, ld, normsqr)
    
     # Sanity checks
     assert points.ndim == 2 and points.shape[1] == 3
@@ -298,6 +310,94 @@ def laplacian_smoothing(points, laplace, fuzz_factor, maxiter, ld=None,
     sys.stdout.write('\n')
 
     return u
+
+def _smoothing_threads():
+    """Threads for the smoothing loop: SEGTOOLS_THREADS, else up to 8."""
+    import os
+    try:
+        return max(1, int(os.environ.get("SEGTOOLS_THREADS", "")))
+    except ValueError:
+        return max(1, min(8, os.cpu_count() or 1))
+
+def _laplacian_smoothing_blocks(points, laplace, fuzz_factor, maxiter, ld,
+                                normsqr):
+    """
+    The loop of laplacian_smoothing, faster, with the same result.
+
+    The full operator (from get_operator_multi) is block-diagonal: the same
+    matrix acts on the x, y and z coordinates. Here that block (taken out of
+    the full operator, so the stored entries and their order are the same) is
+    applied once to the (n, 3) array of points, and its transpose is kept as
+    CSR. The rows are split into chunks that run in threads (scipy and numpy
+    release the GIL); every output value is still the same sum in the same
+    order, and every element-wise step is the same operation, so the result
+    is bitwise identical to the single-thread 3-block loop (checked on patient
+    segmentations). Threads: SEGTOOLS_THREADS (default up to 8).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert points.ndim == 2 and points.shape[1] == 3
+    m, n = laplace.shape[0] // 3, points.shape[0]
+    assert laplace.shape == (3 * m, 3 * n)
+    L = laplace.tocsr()[:m, :n]
+    LT = L.T.tocsr()
+    LT.sort_indices()
+
+    k = min(_smoothing_threads(), max(1, n // 10000))
+    bm = np.linspace(0, m, k + 1).astype(int)
+    bn = np.linspace(0, n, k + 1).astype(int)
+    Lc = [L[bm[i]:bm[i + 1]] for i in range(k)]
+    LTc = [LT[bn[i]:bn[i + 1]] for i in range(k)]
+    ff = np.asarray(fuzz_factor)
+    per_point = ff.ndim == 2           # (n, 3) radius: split it with the points
+
+    # The points are often float32; the original loop turns u and u_ into
+    # float64 after its first step (float32 - float64), so keep them float64
+    # here from the start (the float32 values convert exactly).
+    u = points.astype(np.float64)
+    u_ = u.copy()
+    u_new = np.empty_like(u)
+    p = np.zeros((m, 3), dtype=np.single)
+
+    sigma = 1.0 / np.sqrt(np.sqrt(normsqr))
+    tau = 1.0 / np.sqrt(np.sqrt(normsqr))
+    if ld is not None:
+        nfac = tau * ld / (1.0 + tau*ld)
+        mfac = 1.0 / (1.0 + tau*ld)
+
+    def dual(i):
+        r = slice(bm[i], bm[i + 1])
+        p[r] += sigma * (Lc[i] @ u_)
+        p[r] /= 1 + sigma
+
+    def primal(i):
+        r = slice(bn[i], bn[i + 1])
+        rad = ff[r] if per_point else ff
+        v = u[r] - tau * (LTc[i] @ p)
+        if ld is None:
+            v = spherical_clipping(v, points[r], rad)
+        else:
+            v = nfac * spherical_clipping(v, points[r], rad) + mfac * v
+        # extragradient update, written into the arrays of the next iteration
+        u_[r] = 2.0*v - u[r]
+        u_new[r] = v
+
+    with ThreadPoolExecutor(k) as pool:
+        for i in range(maxiter):
+            list(pool.map(dual, range(k)))      # needs all of u_
+            list(pool.map(primal, range(k)))    # needs all of p
+            u, u_new = u_new, u
+
+            if i % 10 == 0:
+                tpl = '\rSmoothing progress at {:3.0%}'
+                frac = float(i) / maxiter
+                sys.stdout.write(tpl.format(frac))
+                sys.stdout.flush()
+
+    sys.stdout.write('\n')
+
+    # same orientation as laplacian_smoothing returns: (3, n)
+    return u.T
 
 def spherical_clipping(coordinates, centres, radius):
     """
