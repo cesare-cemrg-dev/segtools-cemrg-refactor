@@ -245,6 +245,15 @@ def laplacian_smoothing(points, laplace, fuzz_factor, maxiter, ld=None,
     # SEGTOOLS_FAST_SMOOTH=0 runs the original loop (for comparisons)
     import os
     if blocks and not coord_fix and os.environ.get("SEGTOOLS_FAST_SMOOTH", "1") != "0":
+        # SEGTOOLS_SMOOTH_DEVICE=cuda runs the loop on the GPU (needs torch);
+        # without torch or CUDA it falls back to the CPU loop below
+        if os.environ.get("SEGTOOLS_SMOOTH_DEVICE", "cpu").lower() == "cuda":
+            reason = _torch_cuda_missing()
+            if reason is None:
+                return _laplacian_smoothing_torch(points, laplace, fuzz_factor,
+                                                  maxiter, ld, normsqr)
+            print('Warning: SEGTOOLS_SMOOTH_DEVICE=cuda but {}; '
+                  'smoothing on the CPU'.format(reason))
         return _laplacian_smoothing_blocks(points, laplace, fuzz_factor,
                                            maxiter, ld, normsqr)
    
@@ -398,6 +407,123 @@ def _laplacian_smoothing_blocks(points, laplace, fuzz_factor, maxiter, ld,
 
     # same orientation as laplacian_smoothing returns: (3, n)
     return u.T
+
+
+def _torch_cuda_missing():
+    """None if torch with a CUDA device is available, else the reason."""
+    try:
+        import torch
+    except ImportError:
+        return 'torch is not installed'
+    if not torch.cuda.is_available():
+        return 'torch finds no CUDA device'
+    return None
+
+
+class _EllMatrix:
+    """
+    Sparse matrix on the GPU for y = A @ x, computed as scipy does: each row
+    starts from 0 and adds data*x for its stored entries, in stored order,
+    one multiply and one add per entry. torch has no fused multiply-add here
+    (separate kernels), so every y is the same float64 value as scipy's.
+    Rows are sorted by entry count (descending): term j is added to the
+    first n_j rows only, so there is no padding. The result is in sorted
+    row order; `order` maps it back (row i of the result is row order[i]).
+    """
+
+    def __init__(self, A, device, col_map=None):
+        import torch
+        c = np.diff(A.indptr)
+        self.order = np.argsort(-c, kind='stable')
+        cs = c[self.order]
+        start = A.indptr[:-1][self.order]
+        self.nj, self.idx, self.val = [], [], []
+        for j in range(int(c.max()) if c.size else 0):
+            n_j = int((cs > j).sum())
+            ix = A.indices[start[:n_j] + j].astype(np.int64)
+            if col_map is not None:
+                ix = col_map[ix]
+            self.nj.append(n_j)
+            self.idx.append(torch.from_numpy(ix).to(device))
+            self.val.append(torch.from_numpy(
+                A.data[start[:n_j] + j].astype(np.float64)).to(device)[:, None])
+        self.shape = A.shape
+        self.device = device
+
+    def __call__(self, x):
+        import torch
+        y = torch.zeros((self.shape[0], x.shape[1]), dtype=torch.float64,
+                        device=self.device)
+        for n_j, ix, val in zip(self.nj, self.idx, self.val):
+            y[:n_j] += val * x[ix]
+        return y
+
+
+def _laplacian_smoothing_torch(points, laplace, fuzz_factor, maxiter, ld,
+                               normsqr):
+    """
+    The loop of _laplacian_smoothing_blocks on a CUDA GPU with torch, with
+    the same operations, dtypes and summation order (sparse products: see
+    _EllMatrix; numpy's float64 steps on float32 arrays are done in float64
+    and rounded to float32, as numpy does). The result matched the CPU loop
+    bitwise on a patient segmentation. Rows of the operator with no entries
+    are dropped: their dual values stay 0 and never reach the points.
+    """
+    import torch
+    torch.use_deterministic_algorithms(True)
+    dev = torch.device('cuda')
+
+    assert points.ndim == 2 and points.shape[1] == 3
+    m, n = laplace.shape[0] // 3, points.shape[0]
+    assert laplace.shape == (3 * m, 3 * n)
+    L = laplace.tocsr()[:m, :n]
+    L = L[np.diff(L.indptr) > 0]
+    LT = L.T.tocsr()
+    LT.sort_indices()
+
+    A = _EllMatrix(L, dev)                    # dual values p are kept in A's row order
+    pos = np.empty(L.shape[0], dtype=np.int64)
+    pos[A.order] = np.arange(L.shape[0])
+    AT = _EllMatrix(LT, dev, col_map=pos)     # same entries, columns point into sorted p
+    back = torch.from_numpy(np.argsort(AT.order)).to(dev)
+
+    pts = torch.from_numpy(points.astype(np.float64)).to(dev)
+    ff = torch.from_numpy(np.asarray(fuzz_factor)).to(dev)
+    u = pts.clone()
+    u_ = pts.clone()
+    p = torch.zeros((L.shape[0], 3), dtype=torch.float32, device=dev)
+
+    sigma = 1.0 / np.sqrt(np.sqrt(normsqr))
+    tau = 1.0 / np.sqrt(np.sqrt(normsqr))
+    if ld is not None:
+        nfac = tau * ld / (1.0 + tau*ld)
+        mfac = 1.0 / (1.0 + tau*ld)
+
+    def clip(v):                              # spherical_clipping, same steps
+        diff_norm = (v - pts) / ff
+        sq = diff_norm**2
+        norm = torch.sqrt(sq[:, 0] + sq[:, 1] + sq[:, 2])
+        norm = torch.where(norm < 1., torch.ones_like(norm), norm)
+        return pts + (diff_norm / norm[:, None]) * ff
+
+    for i in range(maxiter):
+        p = (p.double() + sigma * A(u_)).float()   # numpy: p += ... (float64, then float32)
+        p = (p.double() / (1 + sigma)).float()     # numpy: p /= np.float64
+        v = u - tau * AT(p.double())[back]
+        if ld is None:
+            v = clip(v)
+        else:
+            v = nfac * clip(v) + mfac * v
+        u_ = 2.0*v - u
+        u = v
+
+        if i % 10 == 0:
+            tpl = '\rSmoothing progress at {:3.0%} (GPU)'
+            sys.stdout.write(tpl.format(float(i) / maxiter))
+            sys.stdout.flush()
+
+    sys.stdout.write('\n')
+    return u.cpu().numpy().T
 
 def spherical_clipping(coordinates, centres, radius):
     """
